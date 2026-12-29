@@ -9,7 +9,12 @@ permissions:
   contents: write
 jobs:
   ipa:
-    runs-on: macos-latest
+    # GitHub is often out of one kind of Mac, so several are asked at once; the first to finish is enough
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
