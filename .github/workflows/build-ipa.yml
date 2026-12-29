@@ -1,0 +1,49 @@
+# Turns the Xcode project that Unity makes on Windows into an IPA, on GitHub's Mac.
+# The project itself is not in the repository: it is a file (xcode.zip.enc) of the release "project", because it is too large for git.
+# The repository is public, so that file and the finished IPA are encrypted. The key is the repository secret PROJECT_KEY.
+# The IPA is not signed. Sideloadly or AltStore signs it with your own Apple ID when it is put on the phone.
+name: Build IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEY: ${{ secrets.PROJECT_KEY }}
+    steps:
+      - name: Fetch the Xcode project
+        run: |
+          gh release download project --pattern xcode.zip.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KEY -in xcode.zip.enc -out xcode.zip
+          unzip -q xcode.zip -d xcode
+          rm xcode.zip xcode.zip.enc
+          test -d xcode/Unity-iPhone.xcodeproj
+      - name: Give the build tools back their right to run (Windows does not keep it)
+        run: |
+          find xcode -name "*.sh" -exec chmod +x {} +
+          find xcode/Il2CppOutputProject/IL2CPP -type f \( -path "*/deploy*/*" -o -name "bee_backend*" -o -name "il2cpp*" \) -exec chmod +x {} + || true
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project xcode/Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -sdk iphoneos \
+            -destination generic/platform=iOS -derivedDataPath out \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ENABLE_BITCODE=NO \
+            build > build.log 2>&1 || { grep -E "error:|fatal|BUILD FAILED" build.log | head -40; tail -60 build.log; exit 1; }
+          tail -3 build.log
+      - name: Pack the IPA
+        run: |
+          app=$(find out/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          test -n "$app"
+          mkdir Payload && cp -R "$app" Payload/
+          zip -qry Stillwater.ipa Payload
+          ls -la Stillwater.ipa
+      - name: Put it where it can be downloaded
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KEY -in Stillwater.ipa -out Stillwater.ipa.enc
+          gh release upload project Stillwater.ipa.enc --clobber
